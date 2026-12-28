@@ -78,6 +78,8 @@ if TYPE_CHECKING:
     from .themes import Colors, Theme
 
 TextValue = str | tuple[str, ...]
+GROW_MARGIN = 4
+"""The value of `StyledObject.grow_margin` for most types, in pixels."""
 
 
 @dataclass(frozen=True)
@@ -733,6 +735,28 @@ class StyledObject:
             for path, name, _ in self.used_tags()
             if not self.writes(path) or effect.get(name) is Press.ANY
         }
+
+    def keeps_font(self, project: ProjectContents) -> str | None:
+        """Return why ``font="grow"`` does not change the font of the object, as a sentence, or None if it does.
+
+        A type overrides this if the checks of pycmore cannot tell which size is too large.
+        """
+        return None
+
+    def grow_margin(self) -> int:
+        """Return how many pixels a text that ``font="grow"`` made larger leaves free inside each edge of its room.
+
+        A type overrides this if C-more draws a box around its text that is as large as the text needs.
+        """
+        return GROW_MARGIN
+
+    def longest_word(self, project: ProjectContents) -> int:
+        """Return the length of the longest word that a line has room for, if the texts come from a tag, or 0.
+
+        ``font="grow"`` never makes it smaller. A type returns at most the length of the longest word that its tag can
+        have.
+        """
+        return 0
 
     def known_tag(self, project: ProjectContents, path: str) -> Tag | None:
         """Return the tag of the field at *path*, or None if *project* does not have it.
