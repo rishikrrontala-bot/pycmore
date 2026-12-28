@@ -1,13 +1,16 @@
 """The themes: the colors, frame and fonts that each role gets.
 
-The code of a screen names a role of an object, such as `run`. `Theme.style` returns a copy of
+The code of a screen names a role of an object, such as `success`. `Theme.style` returns a copy of
 the object with the colors, fonts and frame of that role. `dataclasses.replace` changes one
 role of a theme.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields, replace
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, fields, replace
+from difflib import get_close_matches
 from typing import TypeVar
 
 from ._fonts import LAST_SIZE, Font
@@ -28,6 +31,77 @@ LIMITS = {
     "alarm_button_font": "smallest_label",
 }
 """The field of a `Theme` that limits the size of each of its fonts."""
+
+MEANINGS = {
+    "success": "running or OK",
+    "info": "the operator has to do something",
+    "warning": "suspended or close to a limit",
+    "danger": "fault or aborted",
+    "light": "on, and nothing to do",
+    "primary": "the main button of a screen",
+    "secondary": "any other button",
+    "start": "a button that starts something, such as a pump",
+    "stop": "a button that stops something, such as a pump",
+}
+"""The meaning of each role for a state of the machine and for a button.
+
+The words are those of Bootstrap, except ``start`` and ``stop``. The names of the other colors of a `Theme`, such
+as ``title``, say for which part of a screen a color is.
+"""
+
+STATES = ("success", "info", "warning", "danger", "light")
+"""The roles for a state of the machine."""
+
+BUTTONS = ("secondary", "primary", "start", "stop", *STATES)
+"""The roles for a button. A button has the first one if the caller names none and passes no ``lamp=``."""
+
+_OTHER_WORDS = {
+    "error": "danger",
+    "fault": "danger",
+    "alarm": "danger",
+    "critical": "danger",
+    "run": "success",
+    "running": "success",
+    "ok": "success",
+    "neutral": "secondary",
+    "default": "secondary",
+    "reset": "primary",
+    "operator": "info",
+    "action": "info",
+    "white": "light",
+    "done": "light",
+}
+"""The role that somebody means with another common word. No function accepts these words."""
+
+TYPO = 0.86
+"""The cutoff of `get_close_matches` that a typo such as ``stopp`` reaches, but not a word such as ``step``."""
+
+CLOSE = 0.75
+"""A lower cutoff. A word such as ``cleaning`` does not reach it for ``warning``, which has another meaning."""
+
+
+def meant_role(word: object, roles: Sequence[str]) -> str | None:
+    """Return the one of *roles* that somebody means with *word*, or None if that is not clear."""
+    if not isinstance(word, str):
+        return None
+    word = word.strip().lower()
+    known = {role.lower(): role for role in roles}
+    # A role of the theme can have one of the other words as its name.
+    if found := known.get(word) or known.get(_OTHER_WORDS.get(word, "")):
+        return found
+    # pycmore checks a button with the role `stop`, so a hint must not turn a Step button into a Stop.
+    typos = get_close_matches(word, known, cutoff=TYPO)
+    close = get_close_matches(word, known, n=len(known), cutoff=CLOSE)
+    found = next((name for name in close if name in typos or name not in ("start", "stop")), None)
+    return None if found is None else known[found]
+
+
+def role_advice(role: object, roles: Sequence[str]) -> str:
+    """Return what to pass in place of *role*, which is not one of *roles*, for an error message."""
+    meant = meant_role(role, roles)
+    guess = f"Did you mean {meant!r}? " if meant else ""
+    known = (f"{role} ({MEANINGS[role]})" if role in MEANINGS else role for role in roles)
+    return f"{guess}Pass one of {', '.join(known)}."
 
 
 @dataclass(frozen=True)
@@ -115,21 +189,32 @@ class Theme:
     `note_font` is Arial 10. As long as *smallest_label* is 12 or less, only a `note_font` with less than 10
     points gets a warning. The buttons of an alarm list get 9 to 11 points if the list is narrow. That gets no
     warning.
+
+    *roles* has the roles of your own, for a meaning that no other role has:
+
+        theme = replace(PLANT_LIGHT, roles={"cleaning": Colors(text=15, back=60)})
+        lamp("CIP", tag="CIP_Active", role="cleaning")
+
+    Every argument that accepts ``success`` accepts them too. A name has only the letters A to Z, digits and ``_``.
+    It cannot be the name of a field of the theme. The theme copies your dictionary. To add or change a role later,
+    call `replace` as above and do not change ``theme.roles``.
     """
 
     page: Colors  # The background of a screen.
     title: Colors  # The title bar.
     label: Colors  # A text on the page, and the label of an object.
     idle: Colors  # A lamp that is off.
-    neutral: Colors  # A button with no particular job.
     setpoint: Colors  # A value that the operator can change.
     reading: Colors  # A value that the operator can only read.
-    run: Colors
-    warning: Colors
-    fault: Colors
-    start: Colors
-    stop: Colors
-    reset: Colors
+    success: Colors  # Running or OK.
+    info: Colors  # The operator has to do something.
+    warning: Colors  # Suspended, or close to a limit.
+    danger: Colors  # A fault, or aborted.
+    light: Colors  # On, and nothing to do, such as a finished batch.
+    primary: Colors  # The main button of a screen.
+    secondary: Colors  # Any other button.
+    start: Colors  # A button that starts something, such as a pump.
+    stop: Colors  # A button that stops something, such as a pump.
     panel: Colors  # A quiet area behind other objects, and the texts and labels on it.
     border: int  # The color of a line, and of the edge of a shape or a group.
     frame: FrameName | Frame
@@ -144,11 +229,15 @@ class Theme:
     alarm_button_font: Font | None = None  # `AlarmMessage2` chooses the font if this is None.
     smallest_label: int = SMALLEST
     smallest_text: int = SMALLEST
+    # A dictionary has no hash. Two equal themes still have the same one.
+    roles: Mapping[str, Colors] = field(default_factory=dict, hash=False)
 
     def __post_init__(self) -> None:
         for item in fields(self):
             value = getattr(self, item.name)
-            if item.name == "frame":
+            if item.name == "roles":
+                object.__setattr__(self, "roles", _held_roles(value))
+            elif item.name == "frame":
                 object.__setattr__(self, "frame", _held_frame("theme", value))
             elif item.name == "border":
                 Colors(value, value)
@@ -188,10 +277,9 @@ class Theme:
         type_name = type(obj).__name__
         if not isinstance(obj, StyledObject):
             raise TypeError(f"A {type_name} has no role.")
-        if role not in obj.ROLES:
+        if role not in (known := self.known_roles(obj.ROLES)):
             raise ValueError(
-                f"{type_name} {obj.name!r}: role is {shown(role)}. "
-                f"Pass one of {', '.join(obj.ROLES)}."
+                f"{type_name} {obj.name!r}: role is {shown(role)}. {role_advice(role, known)}"
             )
         theme = self.with_fonts()
         values = obj.look(theme, role)
@@ -217,9 +305,40 @@ class Theme:
         text = max(0, 15, key=lambda color: contrast(color, back))
         return replace(self, label=found or Colors(text, back))
 
+    def known_roles(self, roles: Sequence[str]) -> tuple[str, ...]:
+        """Return *roles*, and also `Theme.roles` if *roles* has those for a state of the machine.
+
+        Every check of a role asks this method, so an object accepts all roles of the theme or none.
+        """
+        return (*roles, *self.roles) if set(STATES) <= set(roles) else tuple(roles)
+
     def colors(self, role: str) -> Colors:
         """Return the colors of *role*."""
+        if role in self.roles:
+            return self.roles[role]
         return getattr(self, role) or self.title  # Only `current` can be None.
+
+
+def _held_roles(roles: object) -> dict[str, Colors]:
+    """Return a copy of *roles* for a `Theme`. Raise if a name or a value is not allowed."""
+    example = '{"cleaning": Colors(text=15, back=60)}'
+    if not isinstance(roles, Mapping):
+        raise TypeError(f"Pass roles of a theme as a dictionary, such as {example}.")
+    used = {item.name: str(item.type) for item in fields(Theme)}
+    for name, colors in roles.items():
+        if not isinstance(name, str) or not re.fullmatch("[A-Za-z0-9_]+", name):
+            raise ValueError(
+                f"{shown(name)} cannot be the name of a role. Use only the letters A to Z, digits and _."
+            )
+        if kind := used.get(name.lower()):
+            what = "color" if kind.startswith("Colors") else "field"
+            raise ValueError(
+                f"{shown(name)} cannot be a role of your own, because the theme has a {what} with that name. "
+                f"Change that {what} of the theme instead, or choose another name."
+            )
+        if not isinstance(colors, Colors):
+            raise TypeError(f"Pass the role {name} of a theme as Colors, as in {example}.")
+    return dict(roles)
 
 
 def least_size(theme: Theme, name: str) -> int:
@@ -231,6 +350,9 @@ def least_size(theme: Theme, name: str) -> int:
     return least
 
 
+# The dark blue of `primary` hardly shows on the page of PLANT_DARK. On this blue, the black digits of a gauge
+# are easy to read too.
+INFO = Colors(0, 49)
 WHITE_START = Colors(0, 15)
 BLACK_STOP = Colors(15, 2)
 
@@ -239,15 +361,17 @@ PLANT_LIGHT = Theme(
     title=Colors(15, 4),
     label=Colors(2, 13),
     idle=Colors(4, 12),
-    neutral=Colors(4, 12),
     setpoint=Colors(0, 15),
     reading=Colors(0, 14),
-    run=Colors(0, 90),
+    success=Colors(0, 90),
+    info=INFO,
     warning=Colors(0, 24),
-    fault=Colors(15, 17),
+    danger=Colors(15, 17),
+    light=Colors(0, 15),
+    primary=Colors(15, 53),
+    secondary=Colors(4, 12),
     start=Colors(0, 33),
     stop=Colors(15, 18),
-    reset=Colors(15, 53),
     panel=Colors(2, 14),
     border=8,
     frame="simple",
@@ -262,15 +386,17 @@ PLANT_DARK = Theme(
     title=Colors(15, 0),
     label=Colors(12, 2),
     idle=Colors(11, 4),
-    neutral=Colors(11, 4),
     setpoint=Colors(15, 0),
     reading=Colors(14, 3),
-    run=Colors(0, 90),
+    success=Colors(0, 90),
+    info=INFO,
     warning=Colors(0, 24),
-    fault=Colors(15, 17),
+    danger=Colors(15, 17),
+    light=Colors(0, 15),
+    primary=Colors(15, 53),
+    secondary=Colors(11, 4),
     start=Colors(0, 33),
     stop=Colors(0, 16),
-    reset=Colors(15, 53),
     panel=Colors(14, 3),
     border=7,
     frame="simple",
@@ -284,15 +410,17 @@ CLASSIC = Theme(
     title=Colors(15, 52),
     label=Colors(0, 12),
     idle=Colors(15, 5),
-    neutral=Colors(15, 5),
     setpoint=Colors(0, 15),
     reading=Colors(32, 0),
-    run=Colors(0, 32),
+    success=Colors(0, 32),
+    info=INFO,
     warning=Colors(0, 24),
-    fault=Colors(15, 17),
+    danger=Colors(15, 17),
+    light=Colors(0, 15),
+    primary=Colors(15, 51),
+    secondary=Colors(15, 5),
     start=Colors(0, 33),
     stop=Colors(15, 18),
-    reset=Colors(15, 51),
     panel=Colors(0, 13),
     border=7,
     frame="raised",
