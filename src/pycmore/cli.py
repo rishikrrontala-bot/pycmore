@@ -695,6 +695,11 @@ def _write_guide(
             f"tell whether {'it names' if one else 'they name'} {GUIDE_FILE}, the guide for AI "
             f"agents. Save {'it' if one else 'them'} in UTF-8."
         )
+    for name in done.kept:
+        lines.append(
+            f"pycmore did not write its cheat sheet, because {folder / name} is a file of yours. "
+            "Rename it to get the sheet."
+        )
     if done.error:
         lines.append(f"pycmore could not write the guide for AI agents: {done.error}.")
     return lines
@@ -2597,7 +2602,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--no-agents",
         action="store_true",
-        help="do not write AGENTS.pycmore.md, the guide for AI agents, or change AGENTS.md and CLAUDE.md",
+        help="do not write AGENTS.pycmore.md and cmore-cheatsheet.md for AI agents, or change AGENTS.md and CLAUDE.md",
     )
     p = commands.add_parser(
         "restore",
@@ -2687,7 +2692,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--no-agents",
         action="store_true",
-        help="do not write AGENTS.pycmore.md, the guide for AI agents, or change AGENTS.md and CLAUDE.md",
+        help="do not write AGENTS.pycmore.md and cmore-cheatsheet.md for AI agents, or change AGENTS.md and CLAUDE.md",
     )
     p = commands.add_parser(
         "convert-screens",
