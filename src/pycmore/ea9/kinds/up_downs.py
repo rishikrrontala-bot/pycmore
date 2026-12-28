@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterator, Mapping
 from dataclasses import KW_ONLY, dataclass, field, replace
+from decimal import Decimal
 from enum import IntEnum
 from typing import TYPE_CHECKING, Any, ClassVar, Self, Unpack
 
@@ -37,6 +38,7 @@ from .._object import (
     Caption,
     Label,
     ProjectContents,
+    Shows,
     StyledObject,
     ValueStyle,
     colored,
@@ -265,8 +267,9 @@ class IncDecValue(StyledObject):
         | {prop.path for prop in RANGE}
     )
 
-    # A step is a distance, and a small one can be right.
-    IN_TAG: ClassVar[Mapping[str, str]] = dict.fromkeys(LIMITS_IN_TAG, "write_tag")
+    IN_TAG: ClassVar[Mapping[str, str]] = dict.fromkeys(
+        (*LIMITS_IN_TAG, "add_amount", "subtract_amount"), "write_tag"
+    )
 
     _: KW_ONLY
     read_tag: str | None = None
@@ -287,6 +290,11 @@ class IncDecValue(StyledObject):
             "frame": theme.frame,
             **colored("content", theme.colors(role), theme.button_font),
         }
+
+    def tag_copies(self) -> Iterator[tuple[str, str]]:
+        # The tag gets the other number with a step added, so the point is at the same place.
+        if self.read_tag and self.write_tag and self.read_tag != self.write_tag:
+            yield self.read_tag, self.write_tag
 
     def problems(self, project: ProjectContents) -> Iterator[str]:
         tag = self.known_tag(project, "write_tag")
@@ -544,9 +552,9 @@ class Thumbwheel(StyledObject):
         then = "the operator sees a wrong number, and a change writes the number without its first digits"
         yield few_digits("its tag", wheels, most, top, then, more)
 
-    def tag_points(self) -> Iterator[tuple[str, int | str | None]]:
-        if self.data_type not in (NumberFormat.OCTAL, NumberFormat.HEX):
-            yield "tag", 0
+    def tag_points(self) -> Iterator[tuple[str, int | str | Shows | None]]:
+        other = self.data_type in (NumberFormat.OCTAL, NumberFormat.HEX)
+        yield "tag", Shows.OTHER_FORMAT if other else 0
 
     def _least_width(self, tag: Tag | None, wheels: int) -> int:
         """Return the width that the digits need, with *wheels* wheels if nobody knows how many it has.
@@ -728,8 +736,8 @@ def up_down(
     label: str,
     *,
     tag: object,
-    step: float,
-    limits: tuple[float, float] | None = None,
+    step: float | Decimal,
+    limits: tuple[float | Decimal, float | Decimal] | None = None,
     **common: Unpack[Common[UpDownSettings]],
 ) -> None:
     """Add two buttons that change a number by *step*, with *label* above them.
@@ -752,16 +760,21 @@ def up_down(
             numeric_display("Speed, rpm", tag="Speed")
 
     *step* and *limits* are the numbers in the tag. If the display of a tag that holds whole numbers has
-    ``decimals=1``, a *step* of 5 adds 0.5 there.
+    ``decimals=1``, a *step* of 5 adds 0.5 there. ``Decimal("0.5")`` is the same step.
     """
     call = Call("up_down", label, common)
     call.label(label)
     valid = limits is not None and set_limits(call, limits, {"range.enabled": True})
-    seen = limits if valid else None if limits is not None else range_of_settings(call)
+    seen: Any = limits if valid else None if limits is not None else range_of_settings(call)
     if not is_number(step) or step <= 0:
         call.wrong("step", step, "Pass a number above 0.")
     elif seen is not None and step > seen[1] - seen[0]:
-        call.wrong("step", step, f"It is larger than the distance between limits, {shown(seen)}.")
+        given = call.as_given("step", step), call.as_given("limits", seen)
+        reason = f"It is larger than the distance between limits, {shown(given[1])}."
+        # One of them can be a `Decimal`, and the other one the number in the tag.
+        if given != (step, seen):
+            reason += f" In the tag, step is {shown(step)} and limits is {shown(seen)}."
+        call.wrong("step", step, reason)
     else:
         call.set("step", step, {"add_amount": step, "subtract_amount": step})
     call.tag(tag, path="write_tag")

@@ -14,11 +14,13 @@ import re
 from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence, Set
 from dataclasses import KW_ONLY, dataclass, field, fields, replace
+from enum import Enum
 from fractions import Fraction
 from functools import cache, partial
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Self, TypeVar, get_type_hints
 
 from ..tags import Tag
+from ._decimals import Meant
 from ._draw import (
     MICRO_LABEL_REST,
     Box,
@@ -308,6 +310,18 @@ def _wrapped_height(texts: Collection[Lines], width: int, *, micro: bool) -> int
     )
 
 
+class Shows(Enum):
+    """How an object shows the number of a tag, if it is not a decimal number with a point at a known place.
+
+    The value says it for a message about the object.
+    """
+
+    SCALED = "scales the number"
+    OTHER_FORMAT = "shows the number as octal or hex"
+    IN_TAG = "has the number in the tag on its scale"
+    """As a `trend`. No setting moves the point there, so another object that shows the tag says where the point is."""
+
+
 @dataclass(frozen=True)
 class StyledObject:
     """An object with a dataclass. The class has the name of the type in the EA9 editor."""
@@ -348,8 +362,7 @@ class StyledObject:
     """The paths of the numbers that C-more compares with a tag or writes to it, each with the path of the tag.
 
     A number that the operator reads as 50.5 is 505 there, if the tag holds whole numbers. `tag_numbers` uses
-    this. Leave out a step, because no check can tell a wrong one. The value of a comparison, such as
-    `visibility.value`, needs no entry.
+    this. The value of a comparison, such as `visibility.value`, needs no entry.
     """
     COUNTS_FRAME: ClassVar[bool] = False
     """True if `standard_width` and `standard_height` have room for a frame of any thickness."""
@@ -413,6 +426,8 @@ class StyledObject:
 
     It is None for an object that you build yourself. The file does not hold this field.
     """
+    meant: tuple[Meant, ...] = field(default=(), compare=False, repr=False)
+    """Each `Decimal` in the call that added the object. The file does not hold this field."""
     known_tags: Mapping[str, Tag] = field(default_factory=dict, compare=False, repr=False)
     """The tags of the panel, by name. The file does not hold them."""
     project: Any = field(default=None, compare=False, repr=False)
@@ -626,7 +641,10 @@ class StyledObject:
         return None
 
     def tag_copies(self) -> Iterator[tuple[str, str]]:
-        """Yield two tags for each value that a press copies: the one that it reads and the one that it writes."""
+        """Yield two tags for each value that a press copies: the one that it reads and the one that it writes.
+
+        The operator reads the numbers of both in the same way, also if the press adds a step to the number.
+        """
         yield from ()
 
     def as_read(self, project: ProjectContents) -> tuple[Self, list[tuple[str, object, str]]]:
@@ -731,31 +749,35 @@ class StyledObject:
         """Return whether the operator reads the number of the tag in digits."""
         return True
 
-    def tag_points(self) -> Iterator[tuple[str, int | str | None]]:
+    def tag_points(self) -> Iterator[tuple[str, int | str | Shows | None]]:
         """Yield the path of each tag whose number the operator reads or enters, and where the point is.
 
         That is the number of digits after the point, or the name of the tag that sets it. It is None if only the
         limits of the object say where the point is, as for a bar without any numbers.
-        `pycmore.ea9._tag_numbers` warns if two objects differ. Yield nothing for a number that C-more scales,
-        or shows as octal or hex.
+        `pycmore.ea9._tag_numbers` warns if two objects differ. If the object shows the number in another way, yield
+        a member of `Shows`.
         """
         yield from ()
 
-    def tag_numbers(self) -> Iterator[tuple[str, tuple[float, ...]]]:
-        """Yield the name of each tag of `IN_TAG`, with one number, or with the two numbers of a range."""
+    def tag_numbers(self) -> Iterator[tuple[str, tuple[str, ...], tuple[float, ...]]]:
+        """Yield the name of each tag of `IN_TAG`, the path of its number, and the number.
+
+        For a range, yield both paths and both numbers.
+        """
         names: dict[str, list[str]] = {}
         for path, name, _ in self.used_tags():
             names.setdefault(path.partition("[")[0], []).append(name)
-        ranges: dict[tuple[str, str], list[float]] = {}
+        ranges: dict[tuple[str, str], dict[str, float]] = {}
         for path, tag in self.IN_TAG.items():
             value = get_field(self, path)
             if isinstance(value, tuple):  # A number for each tag.
                 pairs = zip(names.get(tag, ()), value, strict=False)
-                yield from ((name, (each,)) for name, each in pairs if each is not None)
+                yield from ((name, (path,), (each,)) for name, each in pairs if each is not None)
             elif value is not None:
-                ranges.setdefault((tag, path.rpartition(".")[0]), []).append(value)
-        for (tag, _), numbers in ranges.items():
-            yield from ((name, tuple(numbers)) for name in names.get(tag, ()))
+                group = path.rpartition(".")[0] or path
+                ranges.setdefault((tag, group), {})[path] = value
+        for (tag, _), found in ranges.items():
+            yield from ((name, tuple(found), tuple(found.values())) for name in names.get(tag, ()))
 
     def is_on(self, path: str) -> bool:
         """Return True if the setting at *path* is on, so that the object needs the tag for it.
