@@ -55,6 +55,8 @@ from pycmore.screens import (
 from tests.test_cli_programs import Program
 from tests.test_ea9_feel import EACH_FORM, NEEDED_ON_MICRO, _accepted, _annotation, _good
 
+from .ea9_reports import whole_texts
+
 windows = pytest.mark.skipif(sys.platform != "win32", reason="The tags and the messages need Jet.")
 TAGS = [
     Tag("N", TagDataType.UNSIGNED_INT_16),
@@ -74,7 +76,7 @@ def _hmi(
         warnings.simplefilter("always")
         with panel(size, PLANT_LIGHT, tags=tags) as hmi, screen(1, "Main", title_bar=False):
             call()
-    return hmi, [str(each.message) for each in found]
+    return hmi, whole_texts(found)
 
 
 def _made(
@@ -263,10 +265,10 @@ def test_objects_in_different_lines_share_a_message(size: Any, labels: tuple[str
             up_down(labels[2], tag="N", step=1, width=140, height=60)
 
     _, (warning,) = _hmi(digits, size)
-    assert warning.startswith('Screen 1 "Main": 3 numbers have fewer digits than their tags can')
+    assert warning.startswith("3 numbers can be longer than their display shows.\n")
     assert NOTE not in warning
     _, found = _hmi(low, size)
-    (warning,) = (each for each in found if "3 objects have buttons that are " in each)
+    (warning,) = (each for each in found if "3 objects are small for a finger." in each)
     # The shared message says about the label what that of one object says.
     grows = size.micro and any("\n" in each for each in labels)
     assert warning.endswith(NOTE) == grows
@@ -306,7 +308,7 @@ def test_the_height_for_a_text_for_each_number_is_enough(frame: Any, label: Any)
         high = size[1] if size else obj.text_height(60, obj.rect.width, project)
         wide = size[0] if size else obj.rect.width
         parts = replace(obj, rect=Rect(0, 0, wide, high)).parts()
-        flaws = [flaw for part in parts for _, flaw in part.text_flaws(micro=True)]
+        flaws = [str(flaw) for part in parts for _, flaw in part.text_flaws(micro=True)]
         return parts, flaws
 
     one, _ = added(None, "One")
@@ -440,7 +442,7 @@ def _written(
     with warnings.catch_warnings(record=True) as found:
         warnings.simplefilter("always")
         write_micro(folder / "written.mgp", hmi, messages=messages, **more)
-    return [str(each.message) for each in found if "of its tag" in str(each.message)]
+    return [text for text in whole_texts(found) if "of its tag" in text]
 
 
 def test_a_lookup_that_is_too_low_for_a_message_has_a_warning() -> None:

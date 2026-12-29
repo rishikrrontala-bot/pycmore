@@ -111,6 +111,8 @@ from tests import (  # noqa: E402
     test_micro_sweep,
 )
 
+from .ea9_reports import warns, whole_texts  # noqa: E402
+
 NAME = 0x61F6
 GREEN, YELLOW = 34, 19
 
@@ -350,7 +352,7 @@ def test_objects_that_overlap_stay_in_their_places(tmp_path: Path, exact: bool) 
 @windows
 def test_objects_that_take_turns_are_a_stack(tmp_path: Path) -> None:
     tags = [Tag(name, TagDataType.DISCRETE) for name in ("A", "B", "SHOW_A", "SHOW_B")]
-    with pytest.warns(LayoutWarning, match="More than one"), panel(PANEL_EA3_4IN, tags=tags) as hmi:
+    with warns("More than one"), panel(PANEL_EA3_4IN, tags=tags) as hmi:
         with screen(1, "Main", title_bar=False):
             with stack():
                 button("One", tag="A", visible="SHOW_A")
@@ -756,7 +758,7 @@ def test_an_old_bar_beside_a_number_with_decimals(exact: bool, ticks: bool) -> N
     (new,) = [obj for obj in names["hmi"].screens[0].objects if isinstance(obj, BarMeter)]
     assert (new.range.minimum, new.range.maximum) == (0, 1000)
     # At 1000 in the tag, the bar is full, and the display shows 100.0.
-    (warning,) = [str(each.message) for each in found if "'W'" in str(each.message)]
+    (warning,) = [text for text in whole_texts(found) if "'W'" in text]
     if ticks:
         assert "505 in the tag stands for 505 here and for 50.5 there." in warning
     else:
@@ -985,14 +987,23 @@ def test_a_protection_is_said_at_the_top_and_at_the_object(exact: bool) -> None:
     assert ADVICE not in " ".join(code.split())
 
 
-def test_a_screen_with_a_setting_that_nobody_knows_is_listed() -> None:
+@pytest.mark.parametrize(
+    ("position", "listed", "said"),
+    [
+        (0, "a password of the screen", "The old screen had a password. The new one has none."),
+        (4, "maybe a password of the screen", "It may be a password. The new one has none."),
+    ],
+)
+def test_a_screen_with_a_password_or_an_unknown_setting_is_listed(
+    position: int, listed: str, said: str
+) -> None:
     settings = bytearray(page_settings(15))
-    settings[0] = 1
+    settings[position] = 1
     code = format_script(project_of((), screen_of(2, settings=bytes(settings))))
     top, _, rest = code.partition("\nfrom ")
-    assert '- screen 102 "Page 2": maybe a password of the screen' in top
+    assert f'- screen 102 "Page 2": {listed}\n' in top
     assert ADVICE in " ".join(top.split())
-    assert "It may be a password." in comments(rest.partition("screen(102")[2])
+    assert said in comments(rest.partition("screen(102")[2])
 
 
 def test_lines_are_short() -> None:

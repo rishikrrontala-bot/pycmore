@@ -7,10 +7,10 @@ the panel knows, `PanelTags`. So the caller gets the problem together with the p
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import fields, replace
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .._addresses import is_read_only, place
 from ..tags import (
@@ -24,10 +24,11 @@ from ..tags import (
     two_projects,
 )
 from ._arguments import written
-from ._layout import Warned, one_line, warning
-from ._object import COMPARE, Caption, Flaw, StyledObject, get_field
+from ._layout import warning
+from ._object import COMPARE, Caption, StyledObject, get_field
 from ._schema import WHOLE_NUMBERS, Condition, Press
-from ._values import shown, word_list
+from ._values import cut, first_text, one_line, shown, some_of, word_list
+from ._warned import NAME, OTHERS, Flaw, Site, Warned, site_of
 
 if TYPE_CHECKING:
     from ._calls import PanelContext
@@ -325,24 +326,29 @@ def _kind(tag: Tag) -> str:
     return f"{tag.data_type} with data_count {tag.data_count}"
 
 
-def address_warnings(screens: Iterable[Screen], tags: Mapping[str, Tag]) -> Iterator[str]:
+def address_warnings(screens: Iterable[Screen], tags: Mapping[str, Tag]) -> Iterator[Flaw]:
     """Yield a warning for each two names on *screens* that *tags* gives the same address in a PLC.
 
     Two texts that only share some of their characters get none, because a part of a text can be meant.
     """
     first: dict[tuple[str, str, int, bool], tuple[str, str]] = {}
     seen = set()
-    for _, call, name in _uses(screens):
+    for obj, call, name in _uses(screens):
         tag = tags.get(name)
         if name in seen or tag is None or (address := _address(tag)) is None:
             continue
         seen.add(name)
         other, owner = first.setdefault(address, (name, call))
         if other != name:
-            yield (
+            yield Flaw(
                 f"The tags {other!r} and {name!r} have the same address, {tag.address} of "
                 f"{device_name(tag)}. So they are one tag in the PLC. {owner} uses {other!r}, and "
-                f"{call} uses {name!r}. Correct one address, or use one name for both."
+                f"{call} uses {name!r}. Correct one address, or use one name for both.",
+                kind="tags",
+                short=f"{other!r} and {name!r} have the same address, {tag.address} of {device_name(tag)}, so they are "
+                "one tag in the PLC",
+                advice="Correct one address, or use one name for both.",
+                place=site_of(obj, None),
             )
 
 
@@ -424,15 +430,22 @@ def press_warnings(screens: Iterable[Screen], context: PanelContext) -> Iterator
         [obj for number, obj in found if context.roles.get((number, obj.name)) == role]
         for role in ("start", "stop")
     )
+    screens_by = {each.number: each.title for each in screens}
     titles = {each.number: f' "{one_line(each.title)}"' if each.title else "" for each in screens}
 
-    def warned(number: int, obj: StyledObject, text: str) -> Warned:
-        """Return the warning that the call of *obj* and *text* say."""
+    def warned(
+        number: int, obj: StyledObject, text: str, short: str, advice: str, **parts: Any
+    ) -> Warned:
+        """Return the warning that the call of *obj* and *text* say. The others are parts of its `Flaw`."""
         start = f"Screen {number}{titles[number]}: "
-        return warning(context.leaves[number, obj.name], text)._replace(screen=number, start=start)
+        flaw = Flaw(text, kind="press", short=short, advice=advice, **parts)
+        found = warning(context.leaves[number, obj.name], flaw)
+        return found._replace(screen=number, start=start, title=one_line(screens_by[number]))
 
-    for start, text in _same_press_warnings(starts, stops):
-        yield warned(next(number for number, obj in found if obj is start), start, text)
+    for start, stop, text, short in _same_press_warnings(starts, stops):
+        number = next(number for number, obj in found if obj is start)
+        advice = "Give one of them another tag, action or value."
+        yield warned(number, start, text, short, advice, others=(site_of(stop, None),))
     # A popup shows its own bit, because it is there only while the bit is on.
     windows = {window.number: {window.frame.tag} for window in context.windows}
     seen = dict(windows)
@@ -453,6 +466,8 @@ def press_warnings(screens: Iterable[Screen], context: PanelContext) -> Iterator
                 obj,
                 f"has lamp={lamp!r}, and it looks the same while {lamp!r} is on and off. So the "
                 f"operator cannot see the state of {lamp!r}. {advice}, or leave lamp= out.",
+                f"{NAME} looks the same while its lamp {lamp!r} is on and off",
+                "Pass on= with what the button shows while its lamp is on, or leave lamp= out.",
             )
         for tag, effect in obj.press_effect().items():
             if effect is Press.TOGGLE and obj.looks_same() and tag not in seen[number]:
@@ -460,21 +475,26 @@ def press_warnings(screens: Iterable[Screen], context: PanelContext) -> Iterator
                 if lamp not in (None, tag):
                     advice = "Add"  # There, on= shows the state of the other tag.
                 advice += f" a lamp with tag={tag!r} to the {'window' if number in windows else 'screen'}."
-                text = Flaw(
+                yield warned(
+                    number,
+                    obj,
                     f"toggles {tag!r}, and it looks the same while {tag!r} is on and off. So the operator cannot "
                     f"see what the next press does. {advice}",
+                    f"{NAME} toggles {tag!r}, and looks the same while it is on and off",
+                    "So the operator cannot see what the next press does. Pass on= with what the button "
+                    "shows while its bit is on, or add a lamp with its tag.",
                     what="buttons toggle a bit, and they look the same while it is on and off",
                     detail=tag,
-                    advice="So the operator cannot see what the next press does. Pass on= with what the button "
-                    "shows while its bit is on, or add a lamp with its tag.",
                 )
-                yield warned(number, obj, text)
 
 
 def _same_press_warnings(
     starts: Iterable[StyledObject], stops: Iterable[StyledObject]
-) -> Iterator[tuple[StyledObject, str]]:
-    """Yield the first Start that writes the same to the same tags as a Stop, and what is wrong with it."""
+) -> Iterator[tuple[StyledObject, StyledObject, str, str]]:
+    """Yield the first Start that writes the same to the same tags as a Stop.
+
+    With it come that Stop, what is wrong, and the short line.
+    """
     # A large panel has hundreds of each. So compare a Start only with the Stops that write one of its tags.
     by_tag: dict[str, list[tuple[StyledObject, dict[str, object]]]] = {}
     for stop in stops:
@@ -497,7 +517,222 @@ def _same_press_warnings(
                 f"and {call_of(stop)} do the same to {' and '.join(map(repr, same))}. So the Stop does not undo "
                 "what the Start does. Give one of them another tag, action or value."
             )
-            yield start, text
+            short = f"{NAME} and the Stop {OTHERS} do the same to {word_list([*map(repr, same)])}"
+            yield start, stop, text, short
+
+
+# In lower case, as `str.casefold` writes them. It writes both signs for micro as the Greek letter.
+_UNITS = frozenset(
+    "hz khz rpm rps % s sec secs seconds ms msec us μs min mins minutes h hr hrs hour hours d day days psi bar mbar "
+    "kpa mpa pa torr mmhg in inch inches ft yd mm cm m km um μm nm n·m n-m ft-lb ft-lbs lb-ft in-lb in-lbs n kn f c k "
+    "°f °c degf degc deg degrees ° v mv kv va kva a ma amps ohm ohms w kw mw kwh wh hp gal l ml cl hl m3 m³ m2 m² ft3 "
+    "ft³ cfm gpm gph lpm lb lbs lbf oz g mg kg t ton tons ppm db pcs units".split()
+)
+_BARE_UNITS = frozenset(unit for unit in _UNITS if len(unit) > 1 or unit in "%°") - {
+    "in",
+    "day",
+    "days",
+    "units",
+}
+"""The units that count without parentheses or a comma. Zone C and Zone F are two zones."""
+
+Label = tuple[str, str]
+"""A label without its case, its spaces and its unit, and that unit or ""."""
+
+
+def _is_unit(text: str) -> bool:
+    """Return whether *text* is a unit, such as "m/min" or "0.1 s"."""
+    unit = re.sub(r"^\d+([.,]\d+)?\s*", "", text)
+    return all(part.strip() in _UNITS for part in unit.split("/"))
+
+
+def _label(text: str) -> Label:
+    """Return the `Label` of *text*."""
+    text = " ".join(text.casefold().split()).rstrip(" :.")
+    # A unit is in parentheses, or after a comma.
+    for pattern in (r"(.*\S)\s*[(\[](.*)[)\]]", r"(.*\S),\s*(.*)"):
+        found = re.fullmatch(pattern, text)
+        if found and _is_unit(unit := found[2].strip().rstrip(".")):
+            return found[1].rstrip(" :,"), unit
+    start, _, last = text.rpartition(" ")
+    is_unit = last == "m/s" or (_is_unit(last) and not _BARE_UNITS.isdisjoint(last.split("/")))
+    return (start.rstrip(" :,"), last) if start and is_unit else (text, "")
+
+
+def _same_label(one: Label, two: Label) -> bool:
+    """Return whether two labels are the same. They are if only one of them has a unit."""
+    return one[0] == two[0] and (one[1] == two[1] or not (one[1] and two[1]))
+
+
+class _Labeled(NamedTuple):
+    """An object that writes a tag, and what the operator reads on it."""
+
+    label: Label
+    #: The text of a button that has a `label=` too, or None.
+    text: Label | None
+    obj: StyledObject
+    site: Site
+    #: The call in the whole text, with the number of its screen.
+    call: str
+
+
+def _labeled(obj: StyledObject, node: object, screen: object) -> _Labeled | None:
+    """Return *obj*, which the call of *node* added, with its text and its `label=`. It is None if it has neither."""
+    text = " ".join((getattr(node, "text", None) or "").split())
+    # The text of a picture is the name of its file. A placeholder is the text that the editor puts there.
+    if obj.FROM_FILES or text in obj.placeholders():
+        text = ""
+    shown_one = obj.shown_label()
+    label = " ".join(first_text(shown_one.text).split()) if shown_one else ""
+    if label in obj.placeholders():
+        label = ""
+    if not (text or label):
+        return None
+    call, site = call_of(obj), site_of(obj, screen)
+    own = None
+    # The text of an entry is its label. A button can have both.
+    if label and label != text:
+        own = _label(text) if text else None
+        said = f' with the label "{cut(one_line(label))}"'
+        call, site = call + said, site._replace(name=site.name + said)
+        text = f"{label} {text}"
+    return _Labeled(_label(text), own, obj, site, f"{call} on screen {shown(screen)}")
+
+
+def _reads_alike(one: _Labeled, two: _Labeled) -> bool:
+    """Return whether the two have the same label. If only one has a `label=`, compare only the texts."""
+    return (
+        _same_label(one.label, two.label)
+        or (one.text is not None and two.text is None and _same_label(one.text, two.label))
+        or (two.text is not None and one.text is None and _same_label(two.text, one.label))
+    )
+
+
+def _by_label(objects: Iterable[_Labeled]) -> list[_Labeled]:
+    """Return the first of *objects* in the script for each label."""
+    found: list[_Labeled] = []
+    # A button without a `label=` or a unit can match two that differ from each other. So it comes last.
+    for each in sorted(
+        objects, key=lambda each: (each.text is None, not each.label[1], each.site.source.place)
+    ):
+        if not any(_reads_alike(each, other) for other in found):
+            found.append(each)
+    return sorted(found, key=lambda each: each.site.source.place)
+
+
+def _show_together(objects: Sequence[_Labeled]) -> list[_Labeled]:
+    """Return those of *objects* that can show at the same time as another one with another label."""
+    return [
+        one
+        for one in objects
+        if any(
+            not _reads_alike(one, two) and not one.obj.visibility.never_with(two.obj.visibility)
+            for two in objects
+        )
+    ]
+
+
+def _limits(obj: StyledObject) -> tuple[object, ...]:
+    """Return the limits of what the operator can set with *obj*. Without a field for them, it is empty."""
+    limits = tuple(
+        get_field(obj, path) for path in ("range.minimum", "range.maximum") if path in obj.IN_TAG
+    )
+    return limits
+
+
+def same_tag_warnings(screens: Iterable[Screen], context: PanelContext) -> Iterator[Flaw]:
+    """Yield a warning for the objects of *screens* with different labels that write one tag in the same way.
+
+    Those are the objects with which the operator sets the value of the tag, and the buttons that do the same. The
+    warning is only a question, because the user can want that. These are usual, so they get none:
+
+    - Two buttons that open the same window. The operator sees what each one does.
+    - Buttons that take turns with `visible=`. The operator sees only one of them. But two entries that take turns are
+      still two labels for one value.
+    - A Start and a Stop. `press_warnings` has a warning about them.
+    """
+    windows = {window.frame.tag for window in context.windows}
+    values: dict[str, list[_Labeled]] = {}
+    presses: dict[frozenset[tuple[str, object]], list[_Labeled]] = {}
+    roles = {}
+    for screen in screens:
+        for obj in screen.objects:
+            if not isinstance(obj, StyledObject):
+                continue
+            key = screen.number, obj.name
+            each = _labeled(obj, context.leaves.get(key), screen.number)
+            if each is None:
+                continue
+            roles[id(obj)] = context.roles.get(key)
+            effect = obj.press_effect()
+            if obj.SETS_VALUE:
+                own = {
+                    name
+                    for path, name, _ in obj.used_tags()
+                    if path.partition("[")[0] in ("tag", "tags")
+                }
+                for name in effect.keys() & own:
+                    values.setdefault(name, []).append(each)
+            elif effect and Press.ANY not in effect.values() and windows.isdisjoint(effect):
+                # A press can write one bit as True and as 1. The two are equal.
+                presses.setdefault(frozenset(effect.items()), []).append(each)
+
+    def flaw(objects: list[_Labeled], does: str, both: str = "", then: str = "") -> Flaw:
+        """Return the warning about *objects*. *both* is the word before *does* if there are two of them."""
+        calls = [each.call for each in objects]
+        stops = [each.call for each in objects if each.site.stop]
+        both *= len(objects) == 2
+        advice = "Fine if you want that. Otherwise correct the tag of one."
+        return Flaw(
+            f"{some_of(calls, stops)} {both}{does}. {then}{advice}",
+            kind="tags",
+            short=f"{OTHERS} {both}{does}",
+            others=tuple(each.site for each in objects),
+            advice=(advice,),
+            place=objects[0].site,
+        )
+
+    for names, found in _together(values):
+        objects = _by_label(found)
+        if len(objects) < 2:
+            continue
+        tags = word_list([*map(repr, names)])
+        does = f"set the same tag{'s' * (len(names) > 1)}, {tags}"
+        limits = {limit for each in objects if (limit := _limits(each.obj))}
+        does += ", with different limits" * (len(limits) > 1)
+        yield flaw(objects, does, then="A change of one changes the other. ")
+    for effect, found in presses.items():
+        if any(roles[id(each.obj)] == "stop" for each in found):
+            found = [each for each in found if roles[id(each.obj)] != "start"]
+        objects = _by_label(_show_together(found))
+        if len(objects) > 1:
+            yield flaw(objects, _does(dict(effect)), "both ")
+
+
+def _together(values: Mapping[str, list[_Labeled]]) -> list[tuple[list[str], list[_Labeled]]]:
+    """Return the objects of each tag in *values*. The tags that have the same objects come together."""
+    found: dict[object, tuple[list[str], list[_Labeled]]] = {}
+    for name in sorted(values):
+        key = tuple(id(each.obj) for each in values[name])
+        found.setdefault(key, ([], values[name]))[0].append(name)
+    return [*found.values()]
+
+
+def _does(effect: Mapping[str, object]) -> str:
+    """Return what a press with *effect* does, for a sentence about several buttons."""
+    names = word_list([*map(repr, sorted(effect))])
+    if len(effect) > 1:
+        return f"write the same to {names}"
+    ((tag, value),) = effect.items()
+    if value is Press.MOMENTARY_ON:
+        return f"turn {tag!r} on while they are pressed"
+    if value is Press.MOMENTARY_OFF:
+        return f"turn {tag!r} off while they are pressed"
+    if value is Press.TOGGLE:
+        return f"toggle {tag!r}"
+    if isinstance(value, bool):
+        return f"turn {'on' if value else 'off'} {tag!r}"
+    return f"write {shown(value)} to {tag!r}"
 
 
 _IN_TURNS = (Press.TOGGLE, Press.MOMENTARY_ON, Press.MOMENTARY_OFF)

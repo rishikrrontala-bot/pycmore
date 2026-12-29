@@ -22,7 +22,6 @@ from ._layout import (
     Layout,
     Leaf,
     Node,
-    Warned,
     _Call,
     _call,
     _objects_in,
@@ -30,6 +29,7 @@ from ._layout import (
 )
 from ._sizes import TOUCH
 from ._values import word_list
+from ._warned import Warned, flaw_of
 from .kinds.numbers import _Number
 
 _Change = Callable[[Box], Box]
@@ -60,7 +60,8 @@ def advise_smaller(
                 found[calls] = _advice(full, layouts, more)
                 if found[calls]:
                     advised |= screens
-            each = each._replace(text=each.text + found.get(calls, ""))
+            if advice := found.get(calls, ""):
+                each = each._replace(text=flaw_of(each.text).with_tip(advice))
         result.append(each)
     return result
 
@@ -70,12 +71,12 @@ def _advice(
     layouts: Sequence[Layout],
     more: Callable[[Mapping[object, Any]], Collection[str]],
 ) -> str:
-    """Return a sentence with the first change of *full* that helps, or "" if none does."""
+    """Return the `Flaw.with_tip` with the first change of *full* that helps, or "" if none does."""
     leaves, result = _objects_in(full), partial(_result, full, layouts, more)
     changes = chain(_headings(full), _lower_heights(leaves, result), _fonts(leaves))
     for text, calls, change in changes:
         if result(calls, change) == "":
-            return f" Or {text}, and they fit."
+            return f"{text}, and they fit"
     return ""
 
 

@@ -95,10 +95,12 @@ from ._object import ProjectContents, StyledObject, Unread, get_field, held, wit
 from ._overlaps import screen_warnings
 from ._panels import PANEL_EA3_4IN, PANEL_EA3_6IN, PanelSize
 from ._program import PROGRAMS, Program
+from ._protections import protection_warnings
 from ._records import ObjectRecord, ProjectRecord, ScreenRecord, parse_project
 from ._schema import FontRef, Names, PictureRef, TagRef, single
 from ._source import tag_database
 from ._values import character_problem, shown, some_of
+from ._warned import NAME, Flaw, site_of
 from .kinds import CLASSES
 from .kinds.messages import LookupText
 from .kinds.recipe_table_buttons import CallRecipe, RecipeSheet
@@ -881,6 +883,11 @@ def write_micro(
     another `ip` or `station`, that is in the file, and `pycmore add-screens` refuses it. If your tags have a PLC
     that the project lacks, the import adds it, and you get a warning.
 
+    If *workspace* is an `.mgp` file, you get a warning if a screen of it has, or may have, a password that yours does
+    not have. `write_ea9` says which of your screens takes the place of an old one. If none has the title or the
+    number of the old one, a screen whose number is 100 higher counts, because `write_script` adds 100. It does not
+    count if another old screen has its title or its number.
+
     The tags of ``read_micro("plant.mgp").tags`` work for every kind of PLC, because pycmore copies them from that
     project. If your tags have some of them, you can leave out *workspace*.
 
@@ -992,7 +999,7 @@ def write_micro(
         ],
         micro=True,
         alarms=((call, *each) for call, each in comparisons(alarms, records)),
-        more=screen_warnings(whole, micro=True),
+        more=[*screen_warnings(whole, micro=True), *protection_warnings(whole, target, micro=True)],
     )
     size = whole[0].panel
     assert size is not None  # check_panels checked it.
@@ -1030,7 +1037,13 @@ def _message_warnings(screens: Iterable[Screen], messages: Sequence[MicroMessage
         for obj in screen.objects:
             if isinstance(obj, LookupText) and screen.panel is not None:
                 if text := hidden_messages(replace(obj, micro=True), messages, screen.panel.height):
-                    yield f"Screen {screen.number} {screen.title!r}, {text}"
+                    yield Flaw(
+                        f"Screen {screen.number} {screen.title!r}, {text}",
+                        kind="text",
+                        short=f"{NAME} does not show each of its messages whole",
+                        advice=("Make it larger, or use a smaller font for the messages.",),
+                        place=site_of(obj, screen.number),
+                    )
 
 
 @cache
@@ -1174,7 +1187,7 @@ def _without_misfits(
         many = (
             f"{count} tags, because C-more Micro cannot have them and nothing in the file uses them"
         )
-    return kept, [f"The file does not have {many}. {why}."]
+    return kept, [Flaw(f"The file does not have {many}. {why}.", kind="file")]
 
 
 def _limit_problems(tags: Mapping[str, Tag], uses: Mapping[str, int]) -> Iterator[str]:

@@ -24,7 +24,7 @@ from enum import StrEnum
 from ipaddress import IPv4Address
 from itertools import combinations
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Self
 
 from ._common import (
     BYTE_ORDER_MARKS,
@@ -563,7 +563,9 @@ def place(address: tuple[str | int | None, int | None]) -> str:
     """Return the address of a `Plc` in words."""
     if isinstance(address[0], int):
         return f"station {address[1]} of the serial port {address[0]}"
-    return address[0] or "no address"
+    # The `Device` of a user has no number for the serial port.
+    station = f"station {address[1]}" if address[1] is not None else "no address"
+    return address[0] or station
 
 
 def origin_of(tag: Tag) -> Origin | None:
@@ -642,7 +644,7 @@ def same_plc(one: Tag, two: Tag) -> bool:
     return first is second if first is None or second is None else first.is_same(second)
 
 
-def compare_plcs(tags: Iterable[Tag], project: Any = None) -> tuple[list[str], list[str]]:
+def compare_plcs(tags: Iterable[Tag], project: Any = None) -> tuple[list[str], list[PlcNote]]:
     """Return the problems and the warnings about the PLCs of *tags* that have one name.
 
     An import sends the tags of two such PLCs to one of them, without a message. *project* is the `ProjectDevices`
@@ -666,7 +668,19 @@ def compare_plcs(tags: Iterable[Tag], project: Any = None) -> tuple[list[str], l
     return problems, notes
 
 
-def _kept_text(own: Plc, plc: Plc) -> str:
+class PlcNote(str):
+    """A warning about a PLC. *short* says it in one line, and *advice* says what helps."""
+
+    short: str
+    advice: str
+
+    def __new__(cls, text: str, short: str, advice: str) -> Self:
+        made = super().__new__(cls, text)
+        made.short, made.advice = short, advice
+        return made
+
+
+def _kept_text(own: Plc, plc: Plc) -> PlcNote:
     """Return the note for *plc*, which has another address than *own*, that of the project."""
     has = f"{own.where} has {own.device.name} at {place(own.address)}"
     other = another(plc.device)
@@ -674,15 +688,18 @@ def _kept_text(own: Plc, plc: Plc) -> str:
         advice = "pass its project as workspace"
         if plc.device.kind in KINDS:
             advice = f"give each tag of {plc.where} another PLC: dataclasses.replace(tag, device={other})"
-        return (
-            f"{has}, and {plc.where} has it at {place(plc.address)}. The import keeps the first address, so the "
-            f"buttons work on the machine there. If you mean the other machine, {advice}."
+        short = f"{has}, and {plc.where} has it at {place(plc.address)}"
+        helps = (
+            "The import keeps the first address, so the buttons work on the machine there. If you mean the other "
+            f"machine, {advice}."
         )
-    return (
-        f"{has}. The file has the address of {plc}. An import keeps that of the project, and pycmore add-screens "
-        "refuses the file. If the PLC moved, change the address in C-more too. If you mean another PLC, give it "
-        f"another name, such as {other}."
+        return PlcNote(f"{short}. {helps}", short, helps)
+    helps = (
+        "An import keeps that of the project, and pycmore add-screens refuses the file. If the PLC moved, change the "
+        f"address in C-more too. If you mean another PLC, give it another name, such as {other}."
     )
+    short = f"{has}, and the script has it at {place(plc.address)}"
+    return PlcNote(f"{has}. The file has the address of {plc}. {helps}", short, helps)
 
 
 def _two_plcs(one: Plc, two: Plc) -> str:

@@ -62,13 +62,13 @@ from ._guesses import heading_of, links, start_or_stop
 from ._images import PictureFile, decode_file, held_files, png_of
 from ._micro import (
     FUNCTION_KEYS,
+    SCRIPT_ADDS,
     TYPES,
     _other_target,
     background,
     function_keys,
     groups_off,
     missing,
-    page_settings,
 )
 from ._micro_alarms import MicroAlarm, alarm_tags, problems_of
 from ._micro_messages import MicroMessage, message_problems
@@ -93,6 +93,7 @@ from ._panels import (
     PanelSize,
 )
 from ._program import PROGRAMS, Program
+from ._protections import has_password, protecting, protection_of, protections, unknown_settings
 from ._records import Property
 from ._rect import Rect
 from ._rows import (
@@ -158,10 +159,6 @@ class _Target:
     program: Program
     #: The code for each panel that has a name.
     panels: Mapping[str, PanelSize]
-    #: The settings of a blank screen.
-    blank: bytes
-    #: The bytes of the settings that `_Writer.describe` reads, or that the editor calculates.
-    known: tuple[int, ...]
     #: Whether each screen gets another number, because an import into the old project needs a free one.
     renumbered: bool
     #: What to do with the passwords of the old project.
@@ -174,8 +171,6 @@ _TARGETS = {
     True: _Target(
         PROGRAMS[True],
         _named(("PANEL_EA3_4IN", "PANEL_EA3_6IN"), (PANEL_EA3_4IN, PANEL_EA3_6IN)),
-        page_settings(0),
-        (1, 2, 3, 5),
         True,
         "Set the passwords again in C-more Micro after the import. It has them only for a whole screen.",
         tuple(koyo_font(Font("Arial", size)) for size in (48, 24, 12, 6)),
@@ -187,8 +182,6 @@ _TARGETS = {
             CM5_PANELS,
         )
         | _named(EA9_PANELS, EA9_PANELS.values()),
-        page_settings(15),
-        (1, 2, 3, 5, 7, 9),
         False,
         "Set the passwords again in C-more after the import.",
         tuple(Font("Arial", size) for size in range(48, 5, -1)),
@@ -208,8 +201,6 @@ _TURNED_OFF = {
 }
 # `bar` sets these itself, if the call has another setting of the target line.
 _FOLLOWS = {"target.enabled", "target.source"}
-_PROTECTIONS = ("password", "interlock", "delay")
-"""What keeps an operator from a press, as a part of the name of a setting."""
 _FILE = "<script>"
 # The setting whose color says what the object means, and the role for each color.
 _LIT = dict.fromkeys(("IndicatorButton", "IndicatorLight"), "on.back_color")
@@ -277,7 +268,7 @@ def meaning(obj: StyledObject, *, micro: bool = True) -> _Values:
         if micro and value is None and missing(type(obj), prop.path):
             continue
         # A password without an effect still says what somebody wanted.
-        if reason_for(prop.path, unused) and not (value and _protects(prop.path)):
+        if reason_for(prop.path, unused) and not (value and protection_of(prop.path)):
             continue
         if isinstance(prop.rule, LanguageText):
             value = _text(obj, value)
@@ -305,11 +296,6 @@ def _text(obj: StyledObject, value: Any) -> Any:
     if isinstance(value, tuple) and {*value[1:]} <= {value[0], *obj.placeholders()}:
         return value[0]
     return value
-
-
-def _protects(path: str) -> bool:
-    """Return whether the setting at *path* keeps an operator from a press. A release delay does not."""
-    return any(word in path.lower() for word in _PROTECTIONS) and "release" not in path
 
 
 # The call for each type
@@ -1513,25 +1499,22 @@ class _Writer:
         screen, said = page.old, page.said
         if screen.note:
             said.append(f"The description of the old screen was {code(screen.note)}.")
-        # Byte 1 is the page color, bytes 2 and 3 are the background screen, and byte 5 counts the numeric entries
-        # and the text entries. In an `.eap9` file, byte 7 counts the buttons for popup windows and byte 9 the trends.
-        blank = self.target.blank
-        settings = screen.settings or blank
-        if number := int.from_bytes(settings[2:4], "little"):
+        if number := int.from_bytes((screen.settings or b"")[2:4], "little"):
             said.append(
                 f"Screen {number} was the background of the old screen. Its objects are not on this one."
             )
-            # The EA9 editor also sets bit 1 of byte 4 for a background screen.
-            settings = settings[:4] + bytes([settings[4] & ~2]) + settings[5:]
-        pairs = enumerate(zip(settings, blank, strict=True))
-        if any(a != b for n, (a, b) in pairs if n not in self.target.known):
+        micro, what = self.project.panel.micro, ""
+        if unknown_settings(screen.settings, micro=micro):
             said.append(
                 "The old screen had a setting that pycmore cannot read. It may be a password. The new one has none."
             )
-            self.protected.append(
-                f"screen {page.number} {code(page.title)}: maybe a password of the screen"
-            )
-        if not blank_head(screen.head, micro=self.project.panel.micro):
+            what = "maybe a password of the screen"
+        if has_password(screen.settings):
+            said.append("The old screen had a password. The new one has none.")
+            what = "a password of the screen"
+        if what:
+            self.protected.append(f"screen {page.number} {code(page.title)}: {what}")
+        if not blank_head(screen.head, micro=micro):
             said.append(
                 "The old screen had bytes that pycmore cannot read. They are not in the new one."
             )
@@ -1907,7 +1890,7 @@ class _Writer:
                 if there:
                     said = [_difference(there)]
                     # Without this, a password of Back looks like one of the screen.
-                    unclear = page.heading or any(map(_protects, there))
+                    unclear = page.heading or any(map(protection_of, there))
                     if item is None and unclear and obj.name in _BAR_PARTS:
                         said.insert(0, f"This is about {_BAR_PARTS[obj.name]}.")
                     reasons = _without_consequences(
@@ -1933,13 +1916,27 @@ class _Writer:
                             f"The old object had room for about {before} characters. This one has "
                             f"room for about {after}."
                         )
-                gone = [f"{p} was {flat(code(v))}" for p, v in there.items() if _protects(p)]
+                has = protections(old)
+                gone = [
+                    f"{p} was {flat(code(v))}" for p, v in there.items() if protection_of(p) in has
+                ]
                 if gone:
                     where = f"screen {page.number} {code(page.title)}"
                     what = _BAR_PARTS.get(obj.name, "the page")
                     if item:
                         what = f"{item.function} {self.said_of(item)}"
                     self.protected.append(f"{where}, {what}: {', '.join(gone)}")
+            for item in page.items:
+                if not item.made and (on := protecting(item.obj)):
+                    where = f"screen {page.number} {code(page.title)}"
+                    what = f"{item.function or _kind(item.obj)} {self.said_of(item)}"
+                    had = ", ".join(f"{name} was True" for name in on)
+                    if isinstance(item.obj, RawObject):
+                        # The reader knows the editor's name of no setting.
+                        had = f"it had {word_list(sorted(protections(item.obj)))}"
+                    self.protected.append(
+                        f"{where}, {what}, which this script does not make: {had}"
+                    )
             page.said += [_told(what, names) for what, names in told.items()]
 
     def tag_code(self, rest: str) -> TagCode:
@@ -2067,6 +2064,11 @@ class _Writer:
                 "or the folder that pycmore pull wrote. If you change this script for a CM5, use write_ea9 and pass "
                 "the folder of pycmore pull for the CM5 project."
             )
+        if self.protected:
+            said += (
+                " Only with the old project file does a run name the protections that the new screens lack. So keep the "
+                "list at the top of this script until you have replaced them."
+            )
         old = self.project.path
         assert old is not None  # `made_script` checked it.
         new = Beside(f"{old.stem} {self.word}{program.form.suffix}")
@@ -2168,7 +2170,7 @@ class _Writer:
                     for each, times in Counter(self.protected).items()
                 ],
             )
-        if any("password" in each for each in self.protected):
+        if any("password" in each.casefold() for each in self.protected):
             say(self.target.passwords)
         texts = self.project.messages
         if self.messages is not None and (refused := len(texts) - len(self.messages)):
@@ -2254,8 +2256,9 @@ def new_numbers(old: Sequence[int]) -> tuple[list[int], str]:
     Both screens can be in one project.
     """
     free = [n for n in range(1, LAST_SCREEN + 1) if n not in old]
-    if {n + 100 for n in old} <= {*free}:
-        return [n + 100 for n in old], "Each screen number is 100 higher than in the old project."
+    higher = [n + SCRIPT_ADDS for n in old]
+    if {*higher} <= {*free}:
+        return higher, f"Each screen number is {SCRIPT_ADDS} higher than in the old project."
     if len(free) < len(old):
         raise ValueError(
             f"The project has {len(old)} screens, and only {len(free)} numbers are free. So the old and the new "

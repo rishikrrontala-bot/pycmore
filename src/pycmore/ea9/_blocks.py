@@ -30,7 +30,6 @@ from __future__ import annotations
 import contextlib
 import inspect
 import sys
-import warnings
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextvars import ContextVar
@@ -41,7 +40,6 @@ from typing import Any, Literal, Self
 from ._fonts import Font, font_problem
 from ._layout import (
     MAX_SIDE,
-    NOWHERE,
     REFUSED_OPTIONS,
     Box,
     Layout,
@@ -49,21 +47,19 @@ from ._layout import (
     Node,
     Options,
     Placed,
-    Source,
     Spacer,
-    Warned,
     advise_grow,
     arrange,
+    called_of,
     leaves,
-    merged,
     name_of,
-    one_line,
     window_size,
 )
 from ._panels import PANEL_7IN, PanelSize
 from ._rect import Rect
 from ._sizes import GAP, SMALL_GAP, TITLE_GAP
-from ._values import is_whole, shown
+from ._values import is_whole, one_line, shown
+from ._warned import NOWHERE, LayoutWarning, Source, Warned, issue_at, merged, short_text
 
 
 class LayoutError(ValueError):
@@ -76,14 +72,6 @@ class LayoutError(ValueError):
         self.unfinished: tuple[Box, ...] = ()
         #: The blocks that were open when the error was raised.
         self.inside = _STACK.get()
-
-
-class LayoutWarning(UserWarning):
-    """Issued for each thing that does not fit, is hard to use, has no effect or gets another frame.
-
-    pycmore builds the panel all the same. To get an error instead, call
-    ``warnings.simplefilter("error", LayoutWarning)``.
-    """
 
 
 @dataclass
@@ -121,8 +109,8 @@ class _Open:
     frame: FrameType | None = None
     #: The place of the call in the code of the caller.
     source: Source = NOWHERE
-    #: How many calls of each kind in the screen had each place in the source.
-    calls: Counter[str] = field(default_factory=Counter)
+    #: How many calls of each function in the screen had each place in the source.
+    calls: Counter[tuple[str, Source]] = field(default_factory=Counter)
 
 
 _STACK: ContextVar[tuple[_Open, ...]] = ContextVar("pycmore_layout", default=())
@@ -157,27 +145,22 @@ def _body(frame: FrameType) -> FrameType:
 def call_source(up: int, call_name: str) -> Source:
     """Return the line of the frame *up* levels above the caller of this function.
 
-    In an open screen, the result can have notes in parentheses. ``called from`` names the
-    line in the body of the screen that led to the call. ``call 2`` says that the screen
-    reaches the same lines for a second call to *call_name*, as in a loop.
+    In an open screen, the result has the line in the body of the screen that led to the call, if that is another
+    one. It also has the number of the call, because a loop reaches the same lines for a second call to *call_name*.
     """
     call = sys._getframe(up + 1)
     source = Source(call.f_code.co_filename, call.f_lineno)
     screen = next((block for block in _STACK.get() if block.frame is not None), None)
     if screen is None:
         return source
-    notes = []
     frame = call
     while frame is not None and frame is not screen.frame:
         frame = frame.f_back
     if frame is not None and frame is not call:
-        notes.append(f"called from {line_of(frame)}")
-    place_in_source = " ".join([str(source), *notes])
-    counted = f"{call_name} {place_in_source}"
+        source = replace(source, caller=Source(frame.f_code.co_filename, frame.f_lineno))
+    counted = call_name, source
     screen.calls[counted] += 1
-    if (number := screen.calls[counted]) > 1:
-        notes.append(f"call {number}")
-    return replace(source, notes=f" ({', '.join(notes)})") if notes else source
+    return replace(source, call=screen.calls[counted])
 
 
 def context() -> object:
@@ -397,8 +380,6 @@ class PanelBlock(_Block):
         self._font: Font | Literal["grow"] | None = font
         self._screens: list[Any] = []
         self._warnings: list[Warned] = []
-        #: What Python prints in place of a long text of `warnings`.
-        self._printed: dict[str, str] = {}
         #: What `advise_grow` calls for the messages about all screens together.
         self._more: Callable[[Mapping[object, Any]], Collection[str]] = lambda built: ()
 
@@ -409,9 +390,10 @@ class PanelBlock(_Block):
 
     @property
     def warnings(self) -> tuple[str, ...]:
-        """The text of each `LayoutWarning` so far: about the theme, and about each closed screen.
+        """The whole text of each warning so far: about the theme, and about each closed screen.
 
-        The list of the numbers to check is whole here, and the `LayoutWarning` has only the first ones.
+        The `LayoutWarning` of the panel has a short line for each place. Objects on several screens can share one text
+        here, with a table that has the line of each.
         """
         return tuple(text for _, text in merged(self._warnings))
 
@@ -471,9 +453,14 @@ class PanelBlock(_Block):
                 finally:
                     _STACK.reset(token)
             try:
-                for source, text in merged(self._warnings):
-                    text = self._printed.get(text, text)
-                    warnings.warn_explicit(text, LayoutWarning, source.file, source.line)
+                if self._warnings:
+                    one = "It does not stop pycmore. save_preview() explains it in index.html."
+                    several = "None of them stops pycmore. save_preview() explains each one in index.html."
+                    if problems:
+                        one = several = "The LayoutError says what stops pycmore."
+                    text = short_text(self._warnings, (one, several))
+                    warning = LayoutWarning(text, merged(self._warnings))
+                    issue_at(warning, self._source, "panel")
             finally:
                 # The error also comes if a filter turns the warnings into errors.
                 if problems:
@@ -652,7 +639,13 @@ class ScreenBlock(_Block):
         self._panel.problems += [f"{name}: {problem}" for problem in problems]
         warned += [Warned(self._source, text) for text in self.flaws]
         self._panel.warnings += [
-            each._replace(start=f"{name}: ", screen=self.number, whole=name_of(box))
+            each._replace(
+                start=f"{name}: ",
+                screen=self.number,
+                whole=name_of(box),
+                called=each.called or called_of(box),
+                title=one_line(self.title),
+            )
             for each in warned
         ]
 

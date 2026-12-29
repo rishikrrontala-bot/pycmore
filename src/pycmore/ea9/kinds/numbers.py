@@ -10,7 +10,7 @@ from dataclasses import KW_ONLY, dataclass, field, replace
 from decimal import Decimal
 from enum import IntEnum
 from fractions import Fraction
-from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeGuard, Unpack
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Self, TypeGuard, Unpack
 
 from ...tags import Tag, TagDataType
 from .. import _blocks
@@ -31,7 +31,6 @@ from .._draw import (
 )
 from .._fonts import Font, font_code
 from .._object import (
-    Flaw,
     Label,
     ProjectContents,
     Shows,
@@ -75,6 +74,8 @@ from .._schema import (
 )
 from .._sizes import SMALLEST, TOUCH
 from .._values import shown
+from .._warned import NAME as OBJECT
+from .._warned import Flaw, Row
 
 if TYPE_CHECKING:
     from .._settings import NumericDisplaySettings, NumericEntrySettings
@@ -387,32 +388,44 @@ class Pointed(StyledObject):
                 if limits
                 else "scaling.display1 and scaling.display2"
             )
-            yield (
+            text = (
                 "has scaling, and decimals or a tag that sets the point. If its tag holds whole numbers, "
                 "C-more's simulator makes the scaled number a whole number and only puts a point into it. "
                 f"A scaled 100 then shows as 10.0 with one decimal. So pass {names} without the point, such as "
                 "1000 for 100.0. If you already do, ignore this warning. pycmore writes the numbers as you "
                 "passed them."
             )
+            short = f"{OBJECT} has scaling and a point, and C-more may put the point into the scaled number"
+            advice = f"Pass {names} without the point, such as 1000 for 100.0. If you already do, ignore this."
+            yield Flaw(text, kind="numbers", short=short, advice=advice)
         elif by_tag and limits and True in own:
-            yield (
+            text = (
                 "has limits, and another tag sets the point. C-more then ignores decimals. If its tag holds "
                 "whole numbers, limits are the numbers in it, without a point."
             )
+            short = f"{OBJECT} has limits, and another tag sets the point"
+            advice = "If its tag holds whole numbers, pass limits= as the numbers in it, without a point."
+            yield Flaw(text, kind="numbers", short=short, advice=advice)
         if two and len(own | other) == 2 and limits and (places or by_tag):
-            yield (
+            text = (
                 "has limits, display_tag and a point. If only one of its two tags holds whole numbers, the keypad "
                 "in C-more's simulator showed the limits wrong, such as 1000 or 100..0 for 100.0. pycmore writes "
                 "the limits for tag, not for display_tag. Use two tags that hold whole numbers, or two of the "
                 "type Floating_PT_32."
             )
+            short = f"the keypad may show the limits of {OBJECT} wrong, because it has display_tag and a point"
+            advice = "Use two tags that hold whole numbers, or two of the type Floating_PT_32."
+            yield Flaw(text, kind="numbers", short=short, advice=advice)
         elif two and project.micro and limits and places and not (scaled or by_tag) and True in own:
-            yield (
+            text = (
                 "has limits, decimals and display_tag. No one has tested which numbers a C-more Micro compares "
                 "then. If tag holds whole numbers, pycmore writes "
                 f"{round(max(limits) * 10**places)} for {max(limits):.{places}f}, as without display_tag. "
                 "Enter a number above limits on your panel to test it."
             )
+            short = f"{OBJECT} has limits, decimals and display_tag, and no one has tested what it compares"
+            advice = "Enter a number above limits on your panel to test which numbers it compares."
+            yield Flaw(text, kind="numbers", short=short, advice=advice)
 
     def tag_points(self) -> Iterator[tuple[str, int | str | Shows | None]]:
         if get_field(self, "scaling.enabled") or not self.shows_number():
@@ -560,9 +573,15 @@ class _Number(Pointed):
         for name in ("prefix", "suffix"):
             text = getattr(self, name) or ""
             if "\r" in text or "\n" in text:
-                yield f"has a line break in its {name}. C-more then shows the number on two lines. Use a space."
+                said = f"has a line break in its {name}. C-more then shows the number on two lines. Use a space."
+                short = (
+                    f"{OBJECT} shows its number on two lines, because its {name} has a line break"
+                )
+                yield Flaw(said, kind="text", short=short, advice=("Use a space.",))
             elif "\t" in text:
-                yield f"has a tab in its {name}. C-more 9.03 shows it as a space. Use a space."
+                said = f"has a tab in its {name}. C-more 9.03 shows it as a space. Use a space."
+                short = f"{OBJECT} has a tab in its {name}, and C-more shows it as a space"
+                yield Flaw(said, kind="text", short=short, advice=("Use a space.",))
         tag, total = self._number_tag(project), self.total_digits
         # `limits=` says what the tag holds, and `_limits_problem` compares it with the digits.
         if tag is None or total is None or self._has_limits() or not self.shows_number():
@@ -574,43 +593,54 @@ class _Number(Pointed):
         if self.scaling.enabled:
             ends = (self.scaling.display1 or 0, self.scaling.display2 or 0)
             most, what = _digits_of(ends, 0 if whole else places), "the scaled number"
+        # A tag sets the point, or a whole number of the scaling gets one. Then nobody knows the numbers here.
+        by_tag = self.use_decimal_point_tag
+        known = not (by_tag or (self.scaling.enabled and (project.micro or places)))
         if total >= most:
             return
-        if self.use_decimal_point_tag:
+        if by_tag:
             places = 0
         sees = "does not see the whole number"
         if not project.micro:
             sees = (
                 f"sees {'#' * total}" if whole else "sees a number with an exponent, such as 1e+04"
             )
-        more = (
-            f'"total_digits": {most} in settings'
-            if "total_digits" in (self.given or ())
-            else f"digits={most}"
-        )
+        more = MoreDigits(most, "total_digits" if "total_digits" in (self.given or ()) else "")
         highest = f"{'9' * (total - places) or 0}{'.' * bool(places)}{'9' * places}"
         signed = tag.data_type in SIGNED or self.scaling.enabled
+        # `limits=` counts the 0 before the point, so it refuses the highest number without a digit there.
+        # If a tag sets the point, nobody knows here which numbers fit.
+        promise = isinstance(self, NumericDisplay) and total > places and not by_tag
         said = few_digits(
             what,
             total,
             most,
             highest,
             f"the operator {sees}",
-            f"{more} or limits=" if isinstance(self, NumericEntry) else more,
+            more,
             signed=signed,
-            # `limits=` counts the 0 before the point, so it refuses the highest number without a digit there.
-            # If a tag sets the point, nobody knows here which numbers fit.
-            promise=isinstance(self, NumericDisplay)
-            and total > places
-            and not self.use_decimal_point_tag,
+            promise=promise,
         )
-        yield Flaw(
-            said,
-            what="numbers have fewer digits than their tags can have",
-            detail=f"{total} of {most}",
-            advice="The operator does not see a number that needs more digits. Pass more digits=, or limits= with the "
-            "lowest and the highest number that the PLC has.",
-        )
+        shows, holds = f"{total} digit{'s' * (total > 1)}", f"up to {most} digits"
+        if known:
+            lowest = f"-{highest}" if signed else f"{0:.{places}f}"
+            shows = f"{lowest} to {highest}"
+            if self.scaling.enabled:
+                holds = " to ".join(shown(end) for end in sorted(ends))
+            elif whole:
+                ends = WHOLE_NUMBERS[tag.data_type]
+                holds = " to ".join(f"{end / 10**places:.{places}f}" for end in ends)
+            else:
+                holds = "any number"
+        long = "The operator does not see the whole of a longer number."
+        if not project.micro:
+            long = "A longer number shows as #### or with an exponent."
+        longer = f"{what} can hold {holds}", holds if what == "its tag" else f"{holds} ({what})"
+        if self.scaling.enabled:
+            # A number of the PLC can be outside these ends, so they are not the numbers that the tag can hold.
+            goes = f"goes from {holds}" if known else f"needs {holds}"
+            longer = f"its scaling {goes}", f"{holds} (scaling)"
+        yield too_long(said, shows, longer, more, long, promise=promise)
 
     def _has_limits(self) -> bool:
         """Return whether the caller said which numbers the tag can have."""
@@ -849,6 +879,7 @@ class NumericEntry(_Number):
         *END,
     )
     ROLES: ClassVar[tuple[str, ...]] = ("setpoint", "reading")
+    SETS_VALUE: ClassVar[bool] = True
     PRESSABLE: ClassVar[bool] = True
     # In the 3D frame, the standard size has less than 60 pixels below a label with two lines.
     PRESSED_INSIDE: ClassVar[bool] = False
@@ -1070,13 +1101,63 @@ def range_problems(
 _MOST_DIGITS = f"The most is {MAX_DIGITS}."
 
 
+class MoreDigits(NamedTuple):
+    """How many digits an object needs to show each number, and where the caller sets them."""
+
+    most: int
+    #: The setting in ``settings=``, or "" for the argument ``digits=``.
+    setting: str
+
+    def __str__(self) -> str:
+        if self.setting:
+            return f'"{self.setting}": {self.most} in settings'
+        return f"digits={self.most}"
+
+
+def too_long(
+    text: str,
+    shows: str,
+    longer: tuple[str, str],
+    more: MoreDigits,
+    then: str,
+    *,
+    promise: bool = False,
+) -> Flaw:
+    """Return the `Flaw` with the *text* of `few_digits`.
+
+    *shows* is the numbers that the object shows. *longer* says which numbers can come, for the short line and for the
+    table. *then* says what the operator sees of a longer number.
+    """
+    end = ["To end this on a numeric_display, pass limits= with the real range."] * promise
+    helps = "Otherwise pass more digits=."
+    if more.setting:
+        helps = f'If "{more.setting}" is in settings=, pass a higher number there.'
+    line, cell = longer
+    return Flaw(
+        text,
+        kind="digits",
+        short=f"{OBJECT} shows {shows}, {line}",
+        advice=(then, "Fine if the PLC never sends a longer number.", helps, *end),
+        row=Row(
+            "{} numbers can be longer than their display shows.",
+            ("shows", "tag can hold", "to show more"),
+            (shows, cell, str(more)),
+            (
+                then,
+                'Fine if the PLC never goes past "shows". Otherwise pass what "to show more" has.',
+                *end,
+            ),
+        ),
+    )
+
+
 def few_digits(
     what: str,
     count: int,
     most: int,
     highest: str,
     then: str,
-    more: str,
+    more: MoreDigits,
     *,
     signed: bool = False,
     promise: bool = False,

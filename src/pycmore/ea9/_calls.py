@@ -37,7 +37,7 @@ from ._micro import (
     with_micro_look,
     without_refused,
 )
-from ._object import Flaw, ProjectContents, StyledObject, get_field, reason_for, with_fields
+from ._object import ProjectContents, StyledObject, get_field, reason_for, with_fields
 from ._rect import Rect
 from ._schema import (
     FRAME,
@@ -71,6 +71,7 @@ from ._sizes import (
 )
 from ._theme_file import ThemeFile
 from ._values import cut, is_whole, plain, shown, word_list
+from ._warned import NAME, Flaw
 from .themes import LIMITS, PLANT_LIGHT, Style, Theme, least_size, role_advice
 
 NO_RECT = Rect(0, 0, 1, 1)
@@ -970,9 +971,12 @@ class Call:
         text = self._shown if isinstance(self._shown, str) else None
         if self._growing and not self.problems and (why := obj.keeps_font(project)):
             if self._growing.block is None:
-                self.warnings.append(
+                said = (
                     f'has font="grow", which changes nothing. {why} Pass a Font to change the size.'
                 )
+                short = f'{NAME} has font="grow", which changes nothing'
+                advice = ("Remove what has no effect.",)
+                self.warnings.append(Flaw(said, kind="unused", short=short, advice=advice))
             self._growing = None
         make = Make(
             None if self.problems else obj,
@@ -1293,7 +1297,10 @@ class Call:
         wanted = {what: places for what, (value, places) in found.items() if value is not None}
         if wanted and not any(wanted.values()):
             lacks = word_list(f"no {what}" for what in wanted)
-            self.warnings.append(f"has {given}=, which changes nothing. It has {lacks}.")
+            text = f"has {given}=, which changes nothing. It has {lacks}."
+            short = f"{NAME} has {given}=, which changes nothing, because it has {lacks}"
+            advice = ("Remove what has no effect.",)
+            self.warnings.append(Flaw(text, kind="unused", short=short, advice=advice))
         block = None
         if font is None:
             font, block = _blocks.open_font()
@@ -1342,17 +1349,20 @@ class Call:
             lower.append(f"{limit} to {min(sizes)}")
         if not found:
             return
-        text = (
-            f"has {', and '.join(found)}. Use a larger font, or set {' and '.join(lower)} in the "
-            "theme."
+        says = f"has {', and '.join(found)}"
+        text = Flaw(
+            f"{says}. Use a larger font, or set {' and '.join(lower)} in the theme.",
+            kind="text",
+            short=f"{NAME} {says}",
+            advice=("Use a larger font, or a lower limit in the theme.",),
         )
         if len(small) == 1:
             ((limit, sizes),) = small.items()
-            text = Flaw(
+            text = text.but(
                 text,
                 what=f"objects have a font below the {limit} of {getattr(theme, limit)}{place}",
                 detail=f"{min(sizes)} points",
-                advice=f"Use a larger font, or a lower {limit} in the theme.",
+                advice=(f"Use a larger font, or a lower {limit} in the theme.",),
             )
         self.warnings.append(text)
 
@@ -1361,10 +1371,12 @@ class Call:
         frame = FRAME.held(value)
         near = nearest_frame(frame, self.cls) if _blocks.is_micro() else frame
         if near != frame:
-            self.warnings.append(
+            text = (
                 f"has the frame {shown(frame)}. On a C-more Micro, a {self.function} cannot have that "
                 f"frame, so it gets the nearest one, {shown(near)}."
             )
+            short = f"{NAME} cannot have the frame {shown(frame)} on a C-more Micro, so it gets {shown(near)}"
+            self.warnings.append(Flaw(text, kind="look", short=short))
         return near
 
     def _with_names(self, value: object) -> object:
@@ -1442,11 +1454,14 @@ def _fault(
     first, *others = obj.for_each_label()
     flaw = first.size_warning(rect, touch=touch)
     for each in () if problem else others:
-        flaw = (
-            flaw
-            or each.size_problem(rect, touch=touch, project=project)
-            or each.size_warning(rect, touch=touch)
-        )
+        if flaw:
+            break
+        if text := each.size_problem(rect, touch=touch, project=project):
+            short = f"{NAME} is {width} x {height}, and that is too small for its label in a later language"
+            advice = ("Make it larger, or use a shorter text or a smaller font.",)
+            flaw = Flaw(text, kind="text", short=short, advice=advice)
+        else:
+            flaw = each.size_warning(rect, touch=touch)
     return problem and obj.about_room(problem), flaw and obj.about_room(flaw)
 
 

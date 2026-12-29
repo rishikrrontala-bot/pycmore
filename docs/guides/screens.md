@@ -252,14 +252,39 @@ hmi.save_preview("preview/too wide")
 ```
 
 ```text
-LayoutWarning: Screen 1 "Pumps": the row needs 582 pixels of width and has 464. The objects need 550 and the gaps need 32. Remove 118 pixels. Or pass grow=1 to each lamp in it, and they fit.
+panel() at pumps.py:1: LayoutWarning: Please check these lines:
+pumps.py:3: layout  the row needs 582 pixels of width and has 464. Pass grow=1 to each lamp in it, and they fit
+
+layout  Make something in it smaller, or put something on another screen.
+
+Found 1 warning. It does not stop pycmore. save_preview() explains it in index.html.
 ```
 
 ![The fifth lamp extends past the right edge of the panel, which is a dashed line](images/too-wide.svg)
 
-The warning suggests `grow=1` only if everything that the same line of your code adds then fits, on all screens of the panel, with enough room for a finger and for the texts. If the same warning is true of several objects of one line, you get one warning that names them. An object with other numbers has a warning of its own.
+The warning suggests `grow=1` only if everything that the same line of your code adds then fits, on all screens of the panel, with enough room for a finger and for the texts.
 
-The preview shows the edge of the panel as a dashed line. `hmi.warnings` has the texts of the warnings.
+Python prints one `LayoutWarning` for the whole `panel` block. It has a short line for each place in your code. The word after the number of the line is the kind of the warning, and what helps is below, once for each kind. The kinds come in this order:
+
+| Kind | What it says |
+|---|---|
+| `access` | An old screen has, or may have, a password, and the new one has none. Or an old object has a password, an interlock or a press delay, and the new one does not. Only `write_ea9` and `write_micro` say so, if `workspace=` is a project file. |
+| `tags` | Two objects write the same tag, or two tags have the same address. |
+| `numbers` | The operator and the PLC can read a number as different values. |
+| `stop`, `window`, `press` | An operator may not reach a Stop, a window may not open or close, or a press does something that the operator does not see. |
+| `overlap` | Objects lie on each other. |
+| `check` | Your script has a number for the tag, such as 505 for 50.5. Only you know if it is right. |
+| `digits` | A number can be longer than its object shows. |
+| `small` | An object is small for a finger. |
+| `layout`, `text`, `drawing` | Something does not fit, or is hard to see. |
+| `look`, `unused` | An object gets another look than you asked for, or an argument has no effect. |
+| `file` | A writer leaves something out of the file. |
+
+If a kind has more than 10 lines, Python prints the first 10 and the number of the others. It prints every line about a Stop and every `access` line, also if there are more than 10. If several warnings share a line, the line says how many more there are. `index.html` and `hmi.warnings` have the whole text of every warning of the `panel` block. `write_ea9` and `write_micro` run after the block, so their warnings are only in the `LayoutWarning` that they give. Its attribute `texts` has the whole texts. Numbers that are too long and objects that are small are in a table there.
+
+`warnings.simplefilter("ignore", LayoutWarning)` turns the warnings off. With `"error"`, the first `panel` block with a warning ends your program.
+
+The preview shows the edge of the panel as a dashed line.
 
 A text that C-more does not show in full gets a warning too, and the preview has a red dashed outline around it. C-more breaks a long text at a space, but not a label. The preview shows one state and the first language. If a text does not fit in another state or language, the warning names it, and the outline is around the whole object. It is also around the whole object if a text does not fit in an upper object of a `stack`. pycmore does not know your messages, the screen names in a `screen_list` or the text in a tag. It warns about these only if one line has no room.
 
@@ -282,6 +307,26 @@ with panel(PANEL_4IN, tags=pump_tags) as hmi:
 ```text
 LayoutError: Screen 1 "Pumps": lamp "Pump 1" (Pupm1_Run) at pumps.py:3: tag is 'Pupm1_Run'. There is no tag with that name in tags. Did you mean 'Pump1_Run'?
 ```
+
+### Two objects with one tag
+
+You get a `tags` warning if two objects with different labels write the same tag in the same way. Then one of them is often a copy whose tag nobody changed:
+
+```text
+pumps.py:12: tags  "Batch size" and "Batch time" (line 13) set the same tag, 'Batch_Size'
+```
+
+pycmore compares all objects of the panel with which an operator sets a value, such as a `numeric_entry` and a `slider`. Two of these get a warning even if they take turns with `visible=`, because one value then has two labels and the operator sees only one of them.
+
+pycmore also compares the buttons that do the same, such as two that turn on one bit. The text of a button and its `label=` count as its label. If only one of two buttons has a `label=`, pycmore compares only their texts.
+
+If you want both objects, ignore the warning. These get none:
+
+- Two objects with the same label. Capitals, spaces and a unit do not count, so "Speed" and "SPEED (rpm)" are the same.
+- Buttons that do different things, such as one that turns a bit on and one that turns it off.
+- Buttons and recipe buttons that take turns with `visible=`, so that the operator never sees both.
+- Buttons that open the same `popup`.
+- An object without a label, and an object that only shows the tag.
 
 ## What pycmore does not do
 

@@ -29,7 +29,6 @@ import os
 import struct
 import sys
 import tempfile
-import warnings
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import replace
@@ -49,7 +48,6 @@ from ..live._project import (
     stored_tags,
 )
 from ..tags import CLICK_PROTOCOL, Tag, _unique_tags, device_name, same_row
-from ._blocks import LayoutWarning
 from ._checks import (
     address_warnings,
     changed_type_problems,
@@ -72,6 +70,7 @@ from ._micro_alarms import MicroAlarm, alarm_uses, tags_with
 from ._object import ProjectContents, StyledObject
 from ._overlaps import screen_warnings
 from ._panels import CM5_PANELS, EA9_PANELS, PANEL_7IN, PanelSize
+from ._protections import protection_warnings
 from ._records import Kind, Property, ScreenRecord, format_screen, parse_screen
 from ._schema import (
     LAST_SCREEN,
@@ -86,6 +85,14 @@ from ._schema import (
 from ._sheets import SHEETS, format_sheets
 from ._tag_numbers import number_warnings
 from ._values import character_problem, cut, shown
+from ._warned import (
+    NOWHERE,
+    Flaw,
+    Warned,
+    flaw_of,
+    issue,
+    site_of,
+)
 from .kinds.popup_windows import shown_in_windows
 from .kinds.recipe_table_buttons import CallRecipe, RecipeSheet
 from .objects import RawObject, Screen, ScreenObject
@@ -294,6 +301,12 @@ def write_ea9(
     With *workspace*, a tag that pycmore cannot write is left out if no screen uses it, and you get a warning. If
     your tags have a PLC that the project lacks, the import adds it, and you get a warning too.
 
+    If *workspace* is a project file, you get a warning if one of your screens takes the place of an old one that has a
+    password, an interlock or a press delay, and yours does not. It takes the place of the old screen with the same
+    title. If no new screen has that title, the one with the same number counts. An object takes the place of one of the
+    same kind with the same tag on such a screen. If the old screen has a setting that pycmore does
+    not know, the warning says that it may have a password.
+
     Without *workspace*, the PLCs have the numbers of the old project if the screens or the tags are from one for a
     CM5 or an EA9 panel. If they are not, `DEV001` has the number 2, as in a new project of C-more. Each other PLC
     has a number that follows from its name. An import compares these numbers, not the names. If your project has
@@ -349,28 +362,33 @@ def write_ea9(
         records,
         lambda each, _: _check(each, plan, system),
         plan.notes,
-        more=screen_warnings(whole, micro=False),
+        more=[
+            *screen_warnings(whole, micro=False),
+            *protection_warnings(whole, target, micro=False),
+        ],
     )
     built = _build(_base(), fitted, plan)
     if problem := _too_many_fonts(built):
         if any(_only_cm5(screen.panel) for screen in fitted):
             raise ValueError(problem)
-        text = f"{problem} The EA9 editor 6.80 opened a file with 176 fonts."
-        warnings.warn(text, LayoutWarning, stacklevel=2)
+        flaw = problem.but(f"{problem} The EA9 editor 6.80 opened a file with 176 fonts.")
+        issue([Warned(NOWHERE, flaw)], "write_ea9", depth=1)
     _replace_file(path, format_container(built))
 
 
-def _too_many_fonts(project: Container) -> str | None:
+def _too_many_fonts(project: Container) -> Flaw | None:
     """Return why C-more 9.03 cannot open *project*, or None if it can."""
     section = project.sections[0]
     assert section is not None  # The base has it.
     if len(section) <= _MOST_BYTES:
         return None
-    return (
+    short = (
         f"The project has {len(_read_list(section)[0])} fonts and {len(project.screens)} screens, and C-more 9.03 "
-        "cannot open a file with so many. Each size and each style of a text counts as a font. Use fewer sizes "
-        "and styles of text, or fewer screens."
+        "cannot open a file with so many"
     )
+    advice = "Use fewer sizes and styles of text, or fewer screens."
+    text = f"{short}. Each size and each style of a text counts as a font. {advice}"
+    return Flaw(text, kind="file", short=short, advice=advice)
 
 
 def _only_cm5(panel: PanelSize | None) -> bool:
@@ -390,14 +408,14 @@ def checked(
     *,
     micro: bool = False,
     alarms: Iterable[tuple[str, str, Condition, float, Meant | None, bool]] = (),
-    more: Iterable[str] = (),
+    more: Iterable[Warned] = (),
 ) -> tuple[Screen, ...]:
     """Check *screens*, give the warnings about them, and return them as the file needs them.
 
     *check* raises an error for what the project cannot have. It also gets True for the screens to return. The
     warnings are *notes*, each of the `number_warnings` and `address_warnings` that no panel has given, *more*, and
-    those of the objects. They name the line that called `write_ea9` or `write_micro`, which must call this
-    directly.
+    those of the objects. One `LayoutWarning` has them all. It names the line that called `write_ea9` or
+    `write_micro`, which must call this directly.
     """
     check(screens, False)
     given = {each for screen in screens for each in screen.warned}
@@ -406,16 +424,23 @@ def checked(
         raise ValueError("\n".join(wrong_points))
     numbers = [each.text for each in found]
     if to_check:
-        advice = " If you pass the tags to panel() too, index.html of save_preview() lists all numbers of the screens."
-        numbers.append(to_check.short(advice if to_check.on_screens else ""))
+        text = to_check.text
+        if to_check.on_screens:
+            tip = "If you pass the tags to panel() too, index.html of save_preview() lists all of them."
+            parts = tuple(each.but(each, advice=(*each.advice, tip)) for each in text.parts)
+            text = text.but(text, parts=parts)
+        numbers.append(text)
     addresses = [text for text in address_warnings(screens, tags) if text not in given]
-    for text in (*notes, *numbers, *addresses, *more):
-        warnings.warn(text, LayoutWarning, stacklevel=3)
+    warned = [Warned(NOWHERE, flaw_of(text, "file")) for text in (*notes, *numbers, *addresses)]
+    warned += more
     numbered = {screen.number for screen in screens}
     fitted: tuple[Screen, ...] = ()
-    for screen in screens:  # In Python 3.11, a comprehension is one more frame for `stacklevel`.
+    for screen in screens:
         panel = screen.panel or _ANY_PANEL
-        fitted += (_fitted(screen, ProjectContents(tags, numbered, micro, panel)),)
+        contents = ProjectContents(tags, numbered, micro, panel)
+        warned += _object_warnings(screen, contents)
+        fitted += (_fitted(screen, contents),)
+    issue(warned, "write_micro" if micro else "write_ea9", depth=2)
     if fitted != screens:
         check(fitted, True)
     return fitted
@@ -486,20 +511,28 @@ def _tag_problems(
 
 
 def _fitted(screen: Screen, contents: ProjectContents) -> Screen:
-    """Return *screen* with each object as the project with *contents* needs it.
-
-    Give each warning about a number that the call that added the object could not give.
-    """
-    objects: list[ScreenObject] = []
-    for obj in screen.objects:
-        if isinstance(obj, StyledObject):
-            for text in obj.in_file(contents)[2]:
-                text = f"Screen {screen.number} {screen.title!r}, {obj.described()} {text}"
-                # `write_ea9` and `write_micro` call this in a generator. The warning names their caller.
-                warnings.warn(text, LayoutWarning, stacklevel=4)
-            obj = with_bit_values(obj.fitted(contents), contents.tags)
-        objects.append(obj)
+    """Return *screen* with each object as the project with *contents* needs it."""
+    objects = (
+        with_bit_values(obj.fitted(contents), contents.tags)
+        if isinstance(obj, StyledObject)
+        else obj
+        for obj in screen.objects
+    )
     return replace(screen, objects=tuple(objects))
+
+
+def _object_warnings(screen: Screen, contents: ProjectContents) -> Iterator[Warned]:
+    """Yield each warning about a number of an object that the call that added it could not give."""
+    for obj in screen.objects:
+        if not isinstance(obj, StyledObject):
+            continue
+        for text in obj.in_file(contents)[2]:
+            flaw = flaw_of(text)
+            said = f"Screen {screen.number} {screen.title!r}, {obj.described()} {text}"
+            # The text names the object, so these have no table.
+            flaw = flaw.but(said, short=flaw.line(named=True), row=None, what="")
+            site = site_of(obj, screen.number)
+            yield Warned(site.source, flaw, stop=site.stop, called=site.name)
 
 
 def _field_problem(prop: Prop, value: object) -> str:

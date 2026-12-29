@@ -12,7 +12,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from itertools import combinations
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zlib import crc32
 
 from .._addresses import place as place_in
@@ -65,6 +65,10 @@ from ..tags import (
     usual_values,
 )
 from ._micro_messages import MESSAGE_FONTS, MicroMessage
+from ._warned import Flaw
+
+if TYPE_CHECKING:
+    from .objects import Screen
 
 FIRST_NUMBER = 2  # The `DeviceID` of the PLC in a new project. The internal device has 1.
 _MOST_PLCS = 64
@@ -140,6 +144,8 @@ class ProjectDevices:
     notes: tuple[str, ...] = ()
     #: The messages by number, if it is the project of ``workspace=`` and for C-more Micro.
     messages: Mapping[int, MicroMessage] = field(default_factory=dict)
+    #: The screens, if it is the project file of ``workspace=``. They have no pictures.
+    screens: tuple[Screen, ...] = field(default=(), compare=False, repr=False)
 
     @property
     def key(self) -> object:
@@ -302,11 +308,14 @@ def workspace_devices(folder: str | Path) -> ProjectDevices:
             there = read_tags_csv(folder / TAGS_FILE)
         except (OSError, ValueError) as err:
             why = err.strerror if isinstance(err, OSError) else err
-            notes.append(
-                f"pycmore could not read {folder / TAGS_FILE}: {str(why).rstrip('.')}. So it uses the tags of the last "
-                f"pull, and does not see what you changed in the file. Correct the file, or run pycmore pull {folder} "
-                "--force. That replaces all your edits, and keeps a copy of them."
+            short = f"pycmore could not read {folder / TAGS_FILE}: {str(why).rstrip('.')}"
+            text = (
+                f"{short}. So it uses the tags of the last pull, and does not see what you changed in the file. "
+                f"Correct the file, or run pycmore pull {folder} --force. That replaces all your edits, and keeps a "
+                "copy of them."
             )
+            advice = "Correct the file. Until then, pycmore uses the tags of the last pull."
+            notes.append(Flaw(text, kind="file", short=short, advice=advice))
     edited = frozenset(
         name
         for name, (tag, _) in tags.items()
@@ -324,10 +333,11 @@ def workspace_devices(folder: str | Path) -> ProjectDevices:
                 if each.text_size in range(len(MESSAGE_FONTS))
             }
         except (OSError, TypeError, ValueError) as err:
-            notes.append(
-                f"pycmore does not check whether a text_lookup shows its messages whole, because it could not read "
-                f"{folder / MESSAGES_FILE}. {err}"
+            short = (
+                "pycmore does not check whether a text_lookup shows its messages whole, because it could not read "
+                f"{folder / MESSAGES_FILE}"
             )
+            notes.append(Flaw(f"{short}. {err}", kind="file", short=short))
     return ProjectDevices(
         f"The project of {folder}",
         base.editor == MICRO,
@@ -390,7 +400,10 @@ class _Planner:
     ) -> None:
         self.tags, self.uses, self.micro = tags, uses, micro
         self.project = project or _project_of(tags.values(), micro)
-        self.problems, self.notes = compare_plcs(tags.values(), self.project)
+        self.problems, others = compare_plcs(tags.values(), self.project)
+        self.notes: list[str] = [
+            Flaw(note, kind="tags", short=note.short, advice=note.advice) for note in others
+        ]
         self.notes += self.project.notes if self.project else ()
         self.addresses = _own_addresses(tags.values())
         self.plcs: dict[str, DeviceRow] = {}
@@ -579,9 +592,10 @@ class _Planner:
         """Note each address that is missing, or that a PLC of the file shares with another one of *rows*."""
         for row in rows if len(rows) > 1 else ():
             if row.name in self.added and row.is_ethernet and not row.address[0]:
-                self.notes.append(
-                    f"{row.name} has no address in the file. Pass ip= to Device, or set it in C-more after the import."
-                )
+                advice = "Pass ip= to Device, or set the address in C-more after the import."
+                short = f"{row.name} has no address in the file"
+                text = f"{short}. Pass ip= to Device, or set it in C-more after the import."
+                self.notes.append(Flaw(text, kind="tags", short=short, advice=advice))
         for one, two in combinations(rows, 2):
             if in_file.isdisjoint((one.name, two.name)) or one.is_ethernet != two.is_ethernet:
                 continue
@@ -592,10 +606,16 @@ class _Planner:
             where = "in C-more"
             if not self.added.keys().isdisjoint((one.name, two.name)):
                 where = "with ip=" if one.is_ethernet else "with station="
-            self.notes.append(
+            text = (
                 f"{one.name} and {two.name} have the same address, {place(one.address)}. Every button for one works on "
                 f"the other machine too. Correct one address {where}, unless that is what you want."
             )
+            short = (
+                f"{one.name} and {two.name} have the same address, {place(one.address)}, so every button for one works "
+                "on the other machine too"
+            )
+            advice = f"Correct one address {where}, unless that is what you want."
+            self.notes.append(Flaw(text, kind="tags", short=short, advice=advice))
 
 
 def _same_tag(tag: Tag, stored: Tag) -> bool:
