@@ -2,6 +2,12 @@
 
 <!-- Entries follow the CHANGELOG rule in the bob plugin's `writing` skill. -->
 
+## Unreleased
+
+### Breaking changes
+
+- `Message` raises `ValueError` for numbers below 1, including with `check_limits=False` when writing a message file. Start numbering messages at 1. `pull` skips messages numbered below 1 and reports why.
+
 ## 0.2.0 - 2026-12-29
 
 Write the screens of a CM5, an EA9 panel or a C-more Micro in Python, look at them in your browser, and import them into your project. pycmore can also convert the screens of existing EA9 and C-more Micro projects to Python, and the `pycmore` commands now also work in open EA9 and Micro projects. Start with [Your first screen](https://pyrung.com/pycmore/getting-started/first-screen/). If you used 0.1.0, read Breaking changes first.
